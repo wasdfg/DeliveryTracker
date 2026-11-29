@@ -200,35 +200,40 @@ public class PaymentService {
 
      //주문 취소에 따른 결제 환불
     @Transactional(propagation = Propagation.MANDATORY)
-    public Payment refundPaymentForOrder(Long paymentId, Long orderId, String refundReason) {
-
-        Payment payment = paymentRepository.findByIdAndOrderIdForUpdate(paymentId, orderId)
-                .orElseThrow(() -> new EntityNotFoundException("주문에 연결된 결제 정보를 찾을 수 없습니다."));
-
-        if (payment.getStatus() != PaymentStatus.APPROVED) {
-            throw new IllegalStateException("승인된 결제만 환불할 수 있습니다.");
-        }
+    public PaymentRefundResult refundPaymentForOrder(Long paymentId, Long orderId, String refundReason) {
 
         if (refundReason == null || refundReason.isBlank()) {
             throw new IllegalArgumentException("환불 사유를 입력해야 합니다.");
         }
 
-        PaymentRefundResult result = paymentGateway.refund(payment, refundReason);
+        Payment payment = paymentTransactionService.startRefundForOrder(paymentId, orderId);
+
+        PaymentRefundResult result;
+
+        try {
+            result = paymentGateway.refund(payment, refundReason);
+
+        } catch (org.springframework.web.client.ResourceAccessException e) {
+
+            paymentTransactionService.markRefundUnknownForOrder(paymentId, orderId, e.getMessage());
+
+            throw new IllegalStateException("환불 결과를 확인할 수 없습니다. 잠시 후 환불 상태를 확인해 주세요.", e);
+        }
+
+        if (result == null) {
+
+            paymentTransactionService.markRefundUnknownForOrder(paymentId, orderId, "PG 환불 결과가 존재하지 않습니다.");
+
+            throw new IllegalStateException("PG 환불 결과를 확인할 수 없습니다.");
+        }
 
         if (!result.success()) {
+
+            paymentTransactionService.failRefundForOrder(paymentId, orderId, result.failureReason());
+
             throw new IllegalStateException("환불에 실패했습니다: " + result.failureReason());
         }
 
-        if (!payment.getPaymentKey().equals(result.paymentKey())) {
-            throw new IllegalStateException("환불 대상 결제 키가 일치하지 않습니다.");
-        }
-
-        if (result.refundedAmount() == null || result.refundedAmount().compareTo(payment.getAmount()) != 0) {
-            throw new IllegalStateException("환불 금액이 결제 금액과 일치하지 않습니다.");
-        }
-
-        payment.refund();
-
-        return payment;
+        return result;
     }
 }
