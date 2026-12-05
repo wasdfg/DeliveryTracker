@@ -18,6 +18,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 
 import java.util.Objects;
 
@@ -62,7 +63,7 @@ public class PaymentService {
         try {
             result = paymentGateway.approve(payment, request.paymentKey());
 
-        } catch (org.springframework.web.client.ResourceAccessException e) {
+        } catch (RestClientException e) {
 
             paymentTransactionService.markApprovalUnknown(paymentId, e.getMessage(), user);
 
@@ -159,7 +160,7 @@ public class PaymentService {
 
         try{
             result = paymentGateway.refund(payment,refundReason);
-        }catch (org.springframework.web.client.ResourceAccessException e){
+        }catch (RestClientException e){
             paymentTransactionService.markRefundUnknown(paymentId, e.getMessage(), user);
 
             throw new IllegalStateException("환불 결과를 확인할 수 없습니다. 잠시 후 환불 상태를 확인해 주세요.", e);
@@ -213,7 +214,7 @@ public class PaymentService {
         try {
             result = paymentGateway.refund(payment, refundReason);
 
-        } catch (org.springframework.web.client.ResourceAccessException e) {
+        } catch (RestClientException e) {
 
             paymentTransactionService.markRefundUnknownForOrder(paymentId, orderId, e.getMessage());
 
