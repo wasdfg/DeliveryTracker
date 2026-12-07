@@ -36,6 +36,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -550,34 +551,86 @@ public class OrderService {
 
         Order order = orderRepository.findById(orderId).orElseThrow(() -> new EntityNotFoundException("주문을 찾을 수 없습니다."));
 
-        if (!order.getUser().getId().equals(user.getId())) {
-            throw new IllegalArgumentException("본인의 주문만 취소할 수 있습니다.");
+        boolean isCustomer = user.getRole() == User.Role.USER && order.getUser().getId().equals(user.getId());
+
+        boolean isStoreOwner = user.getRole() == User.Role.STORE_OWNER && order.getStore().getOwner().getId().equals(user.getId());
+
+        if (!isCustomer && !isStoreOwner) {
+            throw new AccessDeniedException("주문 취소 권한이 없습니다.");
         }
 
-        if (order.getStatus() != Order.Status.PENDING && order.getStatus() != Order.Status.ACCEPTED) {
-            throw new IllegalStateException("현재 주문 상태에서는 취소할 수 없습니다.");
-        }
+        validateCancellationStatus(order);
 
-        String actor;
+        String actor = order.getCancellationActor() != null ? order.getCancellationActor() : isCustomer ? "USER" : "OWNER";
 
-        if (user.getRole() == User.Role.USER) {
-            actor = "USER";
-        } else if (user.getRole() == User.Role.STORE_OWNER) {
-            actor = "OWNER";
-        } else {
-            throw new AccessDeniedException(
-                    "주문 취소 권한이 없습니다."
-            );
-        }
+        String reason = order.getCancellationReason();
 
         Order.Status before = order.getStatus();
 
-        order.changeStatus(Order.Status.CANCELED);
+        order.completeCancellation();
 
-        OrderHistory history = OrderHistory.create(order, before, order.getStatus(), actor, null);
+        OrderHistory history = OrderHistory.create(order, before, order.getStatus(), actor, reason);
 
         orderHistoryRepository.save(history);
 
         return order;
+    }
+
+    // PG 승인 결과 복구에 따른 주문 접수
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Order acceptPaidOrderFromRecovery(Long orderId) {
+
+        Order order = orderRepository.findById(orderId).orElseThrow(() -> new EntityNotFoundException("주문을 찾을 수 없습니다."));
+
+        if (order.getStatus() == Order.Status.ACCEPTED) {
+            return order;
+        }
+
+        if (order.getStatus() != Order.Status.PENDING) {
+            throw new IllegalStateException("결제 대기 상태의 주문만 접수할 수 있습니다.");
+        }
+
+        Order.Status before = order.getStatus();
+
+        order.changeStatus(Order.Status.ACCEPTED);
+
+        OrderHistory history = OrderHistory.create(order, before, order.getStatus(), "SYSTEM", "결제 승인 복구로 인한 주문 접수");
+
+        orderHistoryRepository.save(history);
+
+        return order;
+    }
+
+    // PG 환불 복구에 따른 주문 취소
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Order cancelOrderAfterPaymentFromRecovery(Long orderId) {
+
+        Order order = orderRepository.findById(orderId).orElseThrow(() -> new EntityNotFoundException("주문을 찾을 수 없습니다."));
+
+        if (order.getCancellationRequestedAt() == null) {throw new IllegalStateException("주문 취소 요청 정보를 확인할 수 없습니다.");
+        }
+
+        validateCancellationStatus(order);
+
+        String actor = order.getCancellationActor() != null ? order.getCancellationActor() : "SYSTEM";
+
+        String reason = order.getCancellationReason();
+
+        Order.Status before = order.getStatus();
+
+        order.completeCancellation();
+
+        OrderHistory history = OrderHistory.create(order, before, order.getStatus(), actor, reason);
+
+        orderHistoryRepository.save(history);
+
+        return order;
+    }
+
+    private void validateCancellationStatus(Order order) {
+
+        if (order.getStatus() != Order.Status.PENDING && order.getStatus() != Order.Status.ACCEPTED) {
+            throw new IllegalStateException("현재 주문 상태에서는 취소할 수 없습니다.");
+        }
     }
 }

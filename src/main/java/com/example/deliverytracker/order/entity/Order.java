@@ -99,6 +99,11 @@ public class Order extends BaseEntity {
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal discountAmount = BigDecimal.ZERO;
 
+    @Column(length = 20)
+    private String cancellationActor;
+
+    private LocalDateTime cancellationRequestedAt;
+
     public enum Status {
         PENDING,            // 신규 주문
         ACCEPTED,     // 주문 접수됨
@@ -159,5 +164,33 @@ public class Order extends BaseEntity {
 
     public void completeBySystem() {
         this.status = Order.Status.COMPLETED;
+    }
+
+    public void requestCancellation(String reason, String actor) {
+
+        if (this.status == Status.CANCELED || this.status == Status.COMPLETED) {
+            throw new IllegalStateException("현재 주문 상태에서는 취소 요청을 할 수 없습니다.");
+        }
+
+        this.cancellationReason = reason;
+        this.cancellationActor = actor;
+        this.cancellationRequestedAt = LocalDateTime.now();
+    }
+
+    public void completeCancellation() {
+
+        if (this.status != Status.PENDING && this.status != Status.ACCEPTED) {
+            throw new IllegalStateException("현재 주문 상태에서는 취소할 수 없습니다.");
+        }
+
+        this.status = Status.CANCELED;
+        this.canceledAt = LocalDateTime.now();
+    }
+
+    public void clearCancellationRequest() {
+
+        this.cancellationReason = null;
+        this.cancellationActor = null;
+        this.cancellationRequestedAt = null;
     }
 }

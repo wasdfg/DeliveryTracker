@@ -3,12 +3,15 @@ package com.example.deliverytracker.payment.repository;
 
 import com.example.deliverytracker.payment.entity.Payment;
 import com.example.deliverytracker.payment.entity.PaymentStatus;
-import io.lettuce.core.dynamic.annotation.Param;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -44,4 +47,6 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     Optional<Payment> findByIdAndOrderIdForUpdate(@Param("paymentId") Long paymentId, @Param("orderId") Long orderId);
 
     boolean existsByOrder_IdAndStatusIn(Long orderId, Collection<PaymentStatus> statuses);
+
+    Page<Payment> findByStatusInAndUpdatedAtBeforeOrderByUpdatedAtAscIdAsc(Collection<PaymentStatus> statuses, LocalDateTime cutoff, Pageable pageable);
 }
