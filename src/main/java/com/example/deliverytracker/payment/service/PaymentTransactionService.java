@@ -4,10 +4,13 @@ import com.example.deliverytracker.coupon.service.CouponService;
 import com.example.deliverytracker.order.entity.Order;
 import com.example.deliverytracker.order.repository.OrderRepository;
 import com.example.deliverytracker.order.service.OrderService;
+import com.example.deliverytracker.payment.dto.PaymentApprovalLookupResult;
 import com.example.deliverytracker.payment.dto.PaymentApprovalRequest;
 import com.example.deliverytracker.payment.dto.PaymentApprovalResult;
+import com.example.deliverytracker.payment.dto.PaymentRefundLookupResult;
 import com.example.deliverytracker.payment.dto.PaymentRefundResult;
 import com.example.deliverytracker.payment.entity.Payment;
+import com.example.deliverytracker.payment.entity.PaymentLookupStatus;
 import com.example.deliverytracker.payment.entity.PaymentStatus;
 import com.example.deliverytracker.payment.repository.PaymentRepository;
 import com.example.deliverytracker.user.entity.User;
@@ -371,5 +374,200 @@ public class PaymentTransactionService {
 
 
     private record LockedPayment(Order order, Payment payment) {
+    }
+
+    // PG 승인 성공 후 자동 복구
+    @Transactional
+    public Payment completeApprovalFromRecovery(Long paymentId, PaymentApprovalLookupResult result) {
+
+        Long orderId = findOrderId(paymentId);
+
+        LockedPayment locked = lockForOrder(paymentId, orderId);
+
+        Order order = locked.order();
+        Payment payment = locked.payment();
+
+        validateApprovalLookupResult(payment, result);
+
+        if (payment.getStatus() == PaymentStatus.APPROVED) {
+
+            if (order.getStatus() == Order.Status.ACCEPTED) {
+                return payment;
+            }
+
+        } else {
+
+            if (payment.getStatus() != PaymentStatus.APPROVING && payment.getStatus() != PaymentStatus.APPROVAL_UNKNOWN) {
+
+                throw new IllegalStateException(
+                        "승인 복구 대상 결제가 아닙니다."
+                );
+            }
+
+            payment.approve(result.paymentKey());
+        }
+
+        if (order.getStatus() != Order.Status.PENDING && order.getStatus() != Order.Status.ACCEPTED) {
+
+            throw new IllegalStateException("결제 승인 복구가 가능한 주문 상태가 아닙니다.");
+        }
+
+        if (order.getUserCoupon() != null && !order.getUserCoupon().isUsed()) {
+
+            couponService.confirmCouponUsage(
+                    order.getUser().getId(),
+                    order.getUserCoupon().getId(),
+                    order.getId()
+            );
+        }
+
+        orderService.acceptPaidOrderFromRecovery(order.getId());
+
+        return payment;
+    }
+
+    // PG 승인 실패 확정 후 자동 복구
+    @Transactional
+    public Payment failApprovalFromRecovery(Long paymentId, String failureReason) {
+
+        Long orderId = findOrderId(paymentId);
+
+        LockedPayment locked = lockForOrder(paymentId, orderId);
+
+        Order order = locked.order();
+        Payment payment = locked.payment();
+
+        if (payment.getStatus() == PaymentStatus.FAILED) {
+            return payment;
+        }
+
+        if (payment.getStatus() != PaymentStatus.APPROVING && payment.getStatus() != PaymentStatus.APPROVAL_UNKNOWN) {
+
+            throw new IllegalStateException("승인 실패 복구 대상 결제가 아닙니다.");
+        }
+
+        if (order.getStatus() != Order.Status.PENDING) {
+            throw new IllegalStateException("결제 실패 복구가 가능한 주문 상태가 아닙니다.");
+        }
+
+        payment.fail(failureReason);
+
+        return payment;
+    }
+
+    // PG 환불 성공 후 자동 복구
+    @Transactional
+    public Payment completeRefundFromRecovery(Long paymentId, Long orderId, PaymentRefundLookupResult result) {
+
+        LockedPayment locked = lockForOrder(paymentId, orderId);
+
+        Order order = locked.order();
+        Payment payment = locked.payment();
+
+        validateRefundLookupResult(payment, result);
+
+        if (payment.getStatus() == PaymentStatus.REFUNDED && order.getStatus() == Order.Status.CANCELED) {
+
+            return payment;
+        }
+
+        if (order.getCancellationRequestedAt() == null) {
+            throw new IllegalStateException("주문 취소 요청 정보가 없어 자동 복구할 수 없습니다.");
+        }
+
+        if (payment.getStatus() != PaymentStatus.REFUNDING && payment.getStatus() != PaymentStatus.REFUND_UNKNOWN && payment.getStatus() != PaymentStatus.REFUNDED) {
+
+            throw new IllegalStateException("환불 복구 대상 결제가 아닙니다.");
+        }
+
+        if (payment.getStatus() != PaymentStatus.REFUNDED) {
+            payment.refund();
+        }
+
+        if (order.getUserCoupon() != null && !order.getUserCoupon().isUsed()) {
+
+            couponService.releaseCouponReservation(order.getUser().getId(), order.getUserCoupon().getId(), order.getId());
+        }
+
+        orderService.cancelOrderAfterPaymentFromRecovery(order.getId());
+
+        return payment;
+    }
+
+    // PG 환불 실패 확정 후 자동 복구
+    @Transactional
+    public Payment failRefundFromRecovery(Long paymentId, Long orderId, String failureReason) {
+
+        LockedPayment locked = lockForOrder(paymentId, orderId);
+
+        Order order = locked.order();
+        Payment payment = locked.payment();
+
+        if (payment.getStatus() == PaymentStatus.APPROVED && order.getCancellationRequestedAt() == null) {
+            return payment;
+        }
+
+        if (payment.getStatus() != PaymentStatus.REFUNDING && payment.getStatus() != PaymentStatus.REFUND_UNKNOWN) {
+
+            throw new IllegalStateException("환불 실패 복구 대상 결제가 아닙니다.");
+        }
+
+        if (order.getStatus() != Order.Status.PENDING && order.getStatus() != Order.Status.ACCEPTED) {
+
+            throw new IllegalStateException("환불 실패 복구가 가능한 주문 상태가 아닙니다.");
+        }
+
+        payment.failRefund(failureReason);
+
+        order.clearCancellationRequest();
+
+        return payment;
+    }
+
+    private void validateApprovalLookupResult(Payment payment, PaymentApprovalLookupResult result) {
+
+        if (result == null || result.status() != PaymentLookupStatus.APPROVED) {
+
+            throw new IllegalArgumentException("유효한 PG 승인 조회 결과가 아닙니다.");
+        }
+
+        if (!Objects.equals(payment.getPaymentKey(), result.paymentKey())) {
+            throw new IllegalStateException("PG 결제 키가 일치하지 않습니다.");
+        }
+
+        if (!Objects.equals(payment.getGatewayOrderId(), result.orderId())) {
+            throw new IllegalStateException("PG 주문번호가 일치하지 않습니다."
+            );
+        }
+
+        if (result.approvedAmount() == null || result.approvedAmount().compareTo(payment.getAmount()) != 0) {
+
+            throw new IllegalStateException("PG 승인 금액이 결제 금액과 일치하지 않습니다.");
+        }
+    }
+
+    private void validateRefundLookupResult(Payment payment, PaymentRefundLookupResult result) {
+
+        if (result == null || result.status() != PaymentLookupStatus.REFUNDED) {
+
+            throw new IllegalArgumentException("유효한 PG 환불 조회 결과가 아닙니다.");
+        }
+
+        if (!Objects.equals(payment.getPaymentKey(), result.paymentKey())) {
+            throw new IllegalStateException("PG 환불 결제 키가 일치하지 않습니다.");
+        }
+
+        if (result.refundedAmount() == null || result.refundedAmount().compareTo(payment.getAmount()) != 0) {
+
+            throw new IllegalStateException("PG 환불 금액이 결제 금액과 일치하지 않습니다.");
+        }
+    }
+
+    private Long findOrderId(Long paymentId) {
+
+        Payment payment = paymentRepository.findById(paymentId).orElseThrow(() ->
+                        new EntityNotFoundException("결제 정보를 찾을 수 없습니다."));
+
+        return payment.getOrder().getId();
     }
 }
