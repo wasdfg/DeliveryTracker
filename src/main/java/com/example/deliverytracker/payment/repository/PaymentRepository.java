@@ -49,4 +49,11 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     boolean existsByOrder_IdAndStatusIn(Long orderId, Collection<PaymentStatus> statuses);
 
     Page<Payment> findByStatusInAndUpdatedAtBeforeOrderByUpdatedAtAscIdAsc(Collection<PaymentStatus> statuses, LocalDateTime cutoff, Pageable pageable);
+
+    @Query("""
+        SELECT p.order.id
+        FROM Payment p
+        WHERE p.id = :paymentId
+        """)
+    Optional<Long> findOrderIdByPaymentId(@Param("paymentId") Long paymentId);
 }
