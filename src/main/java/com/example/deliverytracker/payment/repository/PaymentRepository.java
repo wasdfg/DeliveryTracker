@@ -10,6 +10,7 @@ import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -56,4 +57,16 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
         WHERE p.id = :paymentId
         """)
     Optional<Long> findOrderIdByPaymentId(@Param("paymentId") Long paymentId);
+
+    @Query("""
+    SELECT p
+    FROM Payment p
+    JOIN FETCH p.order o
+    JOIN FETCH o.user u
+    WHERE p.idempotencyKey = :idempotencyKey
+    """)
+    @Transactional(readOnly = true)
+    Optional<Payment> findByIdempotencyKey(
+            @Param("idempotencyKey") String idempotencyKey
+    );
 }

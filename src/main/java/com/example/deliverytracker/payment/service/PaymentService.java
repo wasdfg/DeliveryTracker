@@ -13,14 +13,28 @@ import com.example.deliverytracker.payment.entity.Payment;
 import com.example.deliverytracker.payment.entity.PaymentStatus;
 import com.example.deliverytracker.payment.repository.PaymentRepository;
 import com.example.deliverytracker.user.entity.User;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -31,26 +45,54 @@ public class PaymentService {
 
     private final OrderService orderService;
 
-    private final CouponService couponService;
-
     private final PaymentGateway paymentGateway;
 
     private final OrderRepository orderRepository;
 
     private final PaymentTransactionService paymentTransactionService;
 
-    @Transactional
-    public Payment createCheckout(OrderCreateRequest request, User user, Long userCouponId) {
+    private final PlatformTransactionManager transactionManager;
 
-        if(!user.getRole().equals(User.Role.USER)){
-            throw new EntityNotFoundException("일반 사용자만 결제할 수 있습니다.");
+    private final ObjectMapper objectMapper;
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Payment createCheckout(OrderCreateRequest request, User user, Long userCouponId, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 100) {
+            throw new IllegalArgumentException("올바르지 않은 멱등성 키입니다.");
         }
 
-        Order order = orderService.createPendingOrder(request, user, userCouponId);
+        String requestHash = createRequestHash(request, user, userCouponId);
 
-        Payment payment = Payment.create(order, order.getTotalPrice(), request.getPaymentMethod());
+        Optional<Payment> existingPayment = paymentRepository.findByIdempotencyKey(idempotencyKey);
 
-        return paymentRepository.save(payment);
+        if (existingPayment.isPresent()) {
+            return validateIdempotency(existingPayment.get(), user, requestHash);
+        }
+
+        TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+        try {
+            return Objects.requireNonNull(transactionTemplate.execute(status -> {
+
+                Optional<Payment> duplicatedPayment = paymentRepository.findByIdempotencyKey(idempotencyKey);
+
+                if (duplicatedPayment.isPresent()) {
+                    return validateIdempotency(duplicatedPayment.get(), user, requestHash);
+                }
+
+                Order order = orderService.createPendingOrder(request, user, userCouponId);
+
+                Payment payment = Payment.create(order, order.getTotalPrice(), request.getPaymentMethod(), idempotencyKey, requestHash);
+
+                return paymentRepository.save(payment);
+            }));
+
+        } catch (DataIntegrityViolationException e) {
+
+            Payment duplicatedPayment = paymentRepository.findByIdempotencyKey(idempotencyKey).orElseThrow(() -> e);
+
+            return validateIdempotency(duplicatedPayment, user, requestHash);
+        }
     }
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -236,5 +278,66 @@ public class PaymentService {
         }
 
         return result;
+    }
+
+    private Payment validateIdempotency(Payment payment, User user, String requestHash) {
+
+        if (!Objects.equals(payment.getOrder().getUser().getId(), user.getId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 사용된 멱등성 키입니다.");
+        }
+
+        if (!Objects.equals(payment.getRequestHash(), requestHash)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "동일한 멱등성 키로 다른 요청을 전송할 수 없습니다.");
+        }
+
+        return payment;
+    }
+
+    private String createRequestHash(OrderCreateRequest request, User user, Long userCouponId) {
+        List<CheckoutItemFingerprint> items =
+                Optional.ofNullable(request.getItems())
+                        .orElse(Collections.emptyList())
+                        .stream()
+                        .map(item -> {
+                            List<Long> optionIds =
+                                    Optional.ofNullable(item.getOptionIds())
+                                            .orElse(Collections.emptyList())
+                                            .stream()
+                                            .sorted(Comparator.nullsFirst(Long::compareTo))
+                                            .toList();
+
+                            return new CheckoutItemFingerprint(item.getProductId(), item.getQuantity(), optionIds);
+                        })
+                        .sorted(Comparator.comparing(
+                                        (CheckoutItemFingerprint item) ->
+                                                String.valueOf(item.productId())
+                                ).thenComparing(
+                                        item -> String.valueOf(item.quantity())
+                                ).thenComparing(
+                                        item -> item.optionIds().toString()
+                                )
+                        )
+                        .toList();
+
+        CheckoutFingerprint fingerprint = new CheckoutFingerprint(user.getId(), request.getStoreId(), request.getDeliveryAddressId(), userCouponId, request.getPaymentMethod(), items);
+
+        try {
+            byte[] requestBytes = objectMapper.writeValueAsBytes(fingerprint);
+
+            byte[] hashBytes = MessageDigest.getInstance("SHA-256")
+                    .digest(requestBytes);
+
+            return HexFormat.of().formatHex(hashBytes);
+
+        } catch (JsonProcessingException | NoSuchAlgorithmException e) {
+            throw new IllegalStateException("요청 해시 생성에 실패했습니다.", e
+            );
+        }
+    }
+
+    private record CheckoutFingerprint(Long userId, Long storeId, Long deliveryAddressId, Long userCouponId, String paymentMethod, List<CheckoutItemFingerprint> items) {
+    }
+
+    private record CheckoutItemFingerprint(Long productId, Integer quantity, List<Long> optionIds) {
     }
 }

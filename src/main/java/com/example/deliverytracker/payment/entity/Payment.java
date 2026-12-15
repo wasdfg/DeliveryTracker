@@ -76,6 +76,12 @@ public class Payment {
     @Column(nullable = false)
     private LocalDateTime updatedAt;
 
+    @Column(name = "idempotency_key", length = 100, unique = true)
+    private String idempotencyKey;
+
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
+
     public static Payment create(Order order, BigDecimal amount, String method) {
         if (order == null) {
             throw new IllegalArgumentException("결제 대상 주문은 필수입니다.");
@@ -96,6 +102,15 @@ public class Payment {
         payment.method = method;
         payment.status = PaymentStatus.READY;
         payment.gatewayOrderId = "DT-" + UUID.randomUUID();
+
+        return payment;
+    }
+
+    public static Payment create(Order order, BigDecimal amount, String paymentMethod, String idempotencyKey, String requestHash) {
+        Payment payment = create(order, amount, paymentMethod);
+
+        payment.idempotencyKey = idempotencyKey;
+        payment.requestHash = requestHash;
 
         return payment;
     }

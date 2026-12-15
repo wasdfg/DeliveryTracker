@@ -15,6 +15,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,9 +28,8 @@ public class PaymentController {
     private final PaymentService paymentService;
 
     @PostMapping("/checkout")
-    public ResponseEntity<PaymentResponse> createCheckout(@Valid @RequestBody OrderCreateRequest request, @RequestParam(required = false) Long userCouponId, @AuthenticationPrincipal UserDetailsImpl userDetails) {
-
-        Payment payment = paymentService.createCheckout(request, userDetails.getUser(), userCouponId);
+    public ResponseEntity<PaymentResponse> createCheckout(@Valid @RequestBody OrderCreateRequest request, @RequestParam(required = false) Long userCouponId, @RequestHeader("Idempotency-Key") String idempotencyKey, @AuthenticationPrincipal UserDetailsImpl userDetails) {
+        Payment payment = paymentService.createCheckout(request, userDetails.getUser(), userCouponId, idempotencyKey);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(PaymentResponse.from(payment));
     }
