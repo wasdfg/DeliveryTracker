@@ -54,9 +54,10 @@ public class PaymentController {
 
     @PostMapping("/orders/{orderId}/retry")
     @PreAuthorize("hasRole('USER')")
-    public ResponseEntity<PaymentResponse> retry(@PathVariable Long orderId, @AuthenticationPrincipal UserDetailsImpl userDetails){
+    public ResponseEntity<PaymentResponse> retry(@PathVariable Long orderId, @RequestHeader("Idempotency-Key") String idempotencyKey, @AuthenticationPrincipal UserDetailsImpl userDetails){
 
-        Payment payment = paymentService.retryPayment(orderId,userDetails.getUser());
+        Payment payment = paymentService.retryPayment(orderId, userDetails.getUser(), idempotencyKey);
+
 
         return ResponseEntity.status(HttpStatus.CREATED).body(PaymentResponse.from(payment));
     }

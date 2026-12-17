@@ -135,57 +135,90 @@ public class PaymentService {
 
     //기존 주문의 결제 재시도
     @Transactional
-    public Payment retryPayment(Long orderId, User user) {
+    public Payment retryPayment(Long orderId, User user, String idempotencyKey) {
 
         if (user.getRole() != User.Role.USER) {
             throw new EntityNotFoundException("일반 사용자만 재결제할 수 있습니다.");
         }
 
-        Order order = orderRepository.findByIdForUpdate(orderId)
-                .orElseThrow(() -> new EntityNotFoundException("주문 정보를 찾을 수 없습니다."));
+        validateIdempotencyKey(idempotencyKey);
 
-        if(!order.getUser().equals(user)){
-            throw new IllegalArgumentException("주문한 사용자만 결제 가능합니다.");
+        String requestHash = createRetryRequestHash(orderId, user);
+
+        Optional<Payment> existingPayment = paymentRepository.findByIdempotencyKey(idempotencyKey);
+
+        if (existingPayment.isPresent()) {
+            return validateIdempotency(existingPayment.get(), user, requestHash);
         }
 
-        if (order.getStatus() != Order.Status.PENDING) {
-            throw new IllegalStateException("결제 대기 상태의 주문만 재결제할 수 있습니다.");
+        TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+        try {
+            return Objects.requireNonNull(
+                    transactionTemplate.execute(status -> {
+
+                        Order order = orderRepository.findByIdForUpdate(orderId)
+                                .orElseThrow(() -> new EntityNotFoundException("주문 정보를 찾을 수 없습니다."));
+
+                        Optional<Payment> duplicatedPayment = paymentRepository.findByIdempotencyKey(idempotencyKey);
+
+                        if (duplicatedPayment.isPresent()) {
+                            return validateIdempotency(duplicatedPayment.get(), user, requestHash);
+                        }
+
+                        if (!Objects.equals(order.getUser().getId(), user.getId())) {
+                            throw new IllegalArgumentException("주문한 사용자만 결제 가능합니다.");
+                        }
+
+                        if (order.getStatus() != Order.Status.PENDING) {
+                            throw new IllegalStateException("결제 대기 상태의 주문만 재결제할 수 있습니다.");
+                        }
+
+                        boolean hasActivePayment =
+                                paymentRepository.existsByOrder_IdAndStatusIn(
+                                        orderId,
+                                        List.of(
+                                                PaymentStatus.READY,
+                                                PaymentStatus.APPROVING,
+                                                PaymentStatus.APPROVAL_UNKNOWN,
+                                                PaymentStatus.APPROVED,
+                                                PaymentStatus.REFUNDING,
+                                                PaymentStatus.REFUND_UNKNOWN,
+                                                PaymentStatus.REFUNDED
+                                        )
+                                );
+
+                        if (hasActivePayment) {
+                            throw new IllegalStateException("진행 중이거나 이미 처리된 결제가 있습니다.");
+                        }
+
+                        Payment previousPayment = paymentRepository.findFirstByOrder_IdOrderByCreatedAtDescIdDesc(orderId)
+                                        .orElseThrow(() -> new IllegalStateException("재결제할 기존 결제 내역이 없습니다."));
+
+                        if (previousPayment.getStatus() != PaymentStatus.FAILED && previousPayment.getStatus() != PaymentStatus.CANCELED) {
+                            throw new IllegalStateException("실패하거나 취소된 결제만 재시도할 수 있습니다.");
+                        }
+
+                        if (order.getUserCoupon() != null) {
+                            UserCoupon userCoupon = order.getUserCoupon();
+
+                            if (userCoupon.isUsed() || !Objects.equals(userCoupon.getReservedOrderId(),order.getId())) {
+                                throw new IllegalStateException("주문에 적용된 쿠폰 예약을 확인할 수 없습니다.");
+                            }
+                        }
+
+                        Payment newPayment = Payment.create(order, order.getTotalPrice(), previousPayment.getMethod(), idempotencyKey, requestHash);
+
+                        return paymentRepository.save(newPayment);
+                    })
+            );
+
+        } catch (DataIntegrityViolationException e) {
+
+            Payment duplicatedPayment = paymentRepository.findByIdempotencyKey(idempotencyKey).orElseThrow(() -> e);
+
+            return validateIdempotency(duplicatedPayment, user, requestHash);
         }
-
-        boolean hasActivePayment = paymentRepository.existsByOrder_IdAndStatusIn(
-                orderId,
-                java.util.List.of(PaymentStatus.READY,
-                        PaymentStatus.APPROVING,
-                        PaymentStatus.APPROVAL_UNKNOWN,
-                        PaymentStatus.APPROVED,
-                        PaymentStatus.REFUNDING,
-                        PaymentStatus.REFUND_UNKNOWN,
-                        PaymentStatus.REFUNDED
-                )
-        );
-
-        if (hasActivePayment) {
-            throw new IllegalStateException("진행 중이거나 이미 처리된 결제가 있습니다.");
-        }
-
-        Payment previousPayment = paymentRepository.findFirstByOrder_IdOrderByCreatedAtDescIdDesc(orderId)
-                .orElseThrow(() -> new IllegalStateException("재결제할 기존 결제 내역이 없습니다."));
-
-        if (previousPayment.getStatus() != PaymentStatus.FAILED && previousPayment.getStatus() != PaymentStatus.CANCELED) {
-            throw new IllegalStateException("실패하거나 취소된 결제만 재시도할 수 있습니다.");
-        }
-
-        if (order.getUserCoupon() != null) {
-            UserCoupon userCoupon = order.getUserCoupon();
-
-            if (userCoupon.isUsed() || !Objects.equals(userCoupon.getReservedOrderId(), order.getId())) {
-                throw new IllegalStateException("주문에 적용된 쿠폰 예약을 확인할 수 없습니다.");
-            }
-        }
-
-        Payment newPayment = Payment.create(order, order.getTotalPrice(), previousPayment.getMethod());
-
-        return paymentRepository.save(newPayment);
     }
 
     // 승인된 결제 환불 처리
@@ -293,6 +326,12 @@ public class PaymentService {
         return payment;
     }
 
+    private void validateIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 100) {
+            throw new IllegalArgumentException("올바르지 않은 멱등성 키입니다.");
+        }
+    }
+
     private String createRequestHash(OrderCreateRequest request, User user, Long userCouponId) {
         List<CheckoutItemFingerprint> items =
                 Optional.ofNullable(request.getItems())
@@ -335,9 +374,27 @@ public class PaymentService {
         }
     }
 
+    private String createRetryRequestHash(Long orderId, User user) {
+        RetryFingerprint fingerprint = new RetryFingerprint(user.getId(), orderId);
+
+        try {
+            byte[] requestBytes = objectMapper.writeValueAsBytes(fingerprint);
+
+            byte[] hashBytes = MessageDigest.getInstance("SHA-256").digest(requestBytes);
+
+            return HexFormat.of().formatHex(hashBytes);
+
+        } catch (JsonProcessingException | NoSuchAlgorithmException e) {
+            throw new IllegalStateException("재결제 요청 해시 생성에 실패했습니다.", e);
+        }
+    }
+
     private record CheckoutFingerprint(Long userId, Long storeId, Long deliveryAddressId, Long userCouponId, String paymentMethod, List<CheckoutItemFingerprint> items) {
     }
 
     private record CheckoutItemFingerprint(Long productId, Integer quantity, List<Long> optionIds) {
+    }
+
+    private record RetryFingerprint(Long userId, Long orderId) {
     }
 }
