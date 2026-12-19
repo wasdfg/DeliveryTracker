@@ -40,16 +40,11 @@ public class DeliveryController {
     private final RiderRepository riderRepository;
 
     @PostMapping("/orders/{orderId}/deliveries")
-    public ResponseEntity<String> createDeliveryForOrder(@PathVariable Long orderId,@RequestBody @Valid DeliveryRequest request, @AuthenticationPrincipal UserDetailsImpl userDetails){
-        if (userDetails == null) {
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED)
-                    .body("로그인이 필요합니다.");
-        }
+    public ResponseEntity<DeliveryResponse> createDeliveryForOrder(@PathVariable Long orderId, @RequestBody DeliveryRequest request, @AuthenticationPrincipal UserDetailsImpl userDetails){
 
-        deliveryService.requestDelivery(orderId, request, userDetails.getUser());
+        DeliveryResponse response = deliveryService.requestDelivery(orderId, request, userDetails.getUser());
 
-        return ResponseEntity.status(HttpStatus.CREATED).body("주문이 완료되었습니다.");
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
     @GetMapping("/delivery/available")

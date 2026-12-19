@@ -254,11 +254,19 @@ public class OrderService {
     @Transactional
     public void updateOrderStatus(Long orderId, String statusStr, User user){
 
+        if (user.getRole() != User.Role.STORE_OWNER) {
+            throw new AccessDeniedException("가게 주인만 주문 상태를 변경할 수 있습니다.");
+        }
+
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new EntityNotFoundException("주문을 찾을 수 없습니다."));
 
         if (!order.getStore().getOwner().getId().equals(user.getId())) {
-            throw new EntityNotFoundException("주문 상태를 변경할 권한이 없습니다.");
+            throw new AccessDeniedException("본인 가게의 주문만 상태를 변경할 수 있습니다.");
+        }
+
+        if (statusStr == null || statusStr.isBlank()) {
+            throw new IllegalArgumentException("변경할 주문 상태가 필요합니다.");
         }
 
         Order.Status newStatus;
@@ -269,15 +277,28 @@ public class OrderService {
             throw new IllegalArgumentException("유효하지 않은 주문 상태입니다: " + statusStr);
         }
 
-        order.updateStatus(newStatus);
+        Order.Status currentStatus = order.getStatus();
+
+        // 가게에서 변경할 수 있는 주문 상태 전이 검증
+        boolean canChange = switch (currentStatus) {
+            case ACCEPTED -> newStatus == Order.Status.PREPARING;
+            case PREPARING -> newStatus == Order.Status.READY_FOR_PICKUP;
+            default -> false;
+        };
+
+        if (!canChange) {
+            throw new IllegalStateException("현재 주문 상태에서는 해당 상태로 변경할 수 없습니다. " + currentStatus + " -> " + newStatus);
+        }
 
         order.changeStatus(newStatus);
 
-        notificationService.notifyOrderStatusChanged(
-                order.getId(),
-                order.getUser().getId(),
-                newStatus
-        );
+        // 주문 상태 변경 이력 저장
+        OrderHistory history = OrderHistory.create(order, currentStatus, newStatus, "OWNER", null);
+
+        orderHistoryRepository.save(history);
+
+        // 주문자에게 상태 변경 알림
+        notificationService.notifyOrderStatusChanged(order.getId(), order.getUser().getId(), newStatus);
     }
 
     @Transactional

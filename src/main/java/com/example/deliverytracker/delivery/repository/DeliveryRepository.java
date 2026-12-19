@@ -25,4 +25,6 @@ public interface DeliveryRepository extends JpaRepository<Delivery,Long> {
     Page<Delivery> findByRiderId(Long riderId,Pageable pageable);
 
     Optional<Delivery> findByOrder_IdAndRider_Id(Long orderId, Long riderId);
+
+    boolean existsByOrder_Id(Long orderId);
 }

@@ -45,10 +45,29 @@ public class DeliveryService {
     private final NotificationService notificationService;
 
     @Transactional
-    public void requestDelivery(Long orderId,DeliveryRequest requestDto, User user) {
+    public DeliveryResponse requestDelivery(Long orderId,DeliveryRequest requestDto, User user) {
+
+        if (user.getRole() != User.Role.STORE_OWNER) {
+            throw new AccessDeniedException("가게 주인만 배달을 요청할 수 있습니다.");
+        }
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new EntityNotFoundException("배달을 요청할 주문이 없습니다."));
+
+        // 본인 가게의 주문인지 확인
+        if (!order.getStore().getOwner().getId().equals(user.getId())) {
+            throw new AccessDeniedException("본인 가게의 주문만 배달 요청할 수 있습니다.");
+        }
+
+        // 가게에서 준비 완료한 주문만 배달 요청 가능
+        if (order.getStatus() != Order.Status.READY_FOR_PICKUP) {
+            throw new IllegalStateException("준비 완료된 주문만 배달 요청할 수 있습니다.");
+        }
+
+        // 기존 배달 생성 여부 확인
+        if (deliveryRepository.existsByOrder_Id(orderId)) {
+            throw new IllegalStateException("이미 배달이 요청된 주문입니다.");
+        }
 
         Delivery delivery = Delivery.builder()
                 .order(order)
@@ -60,10 +79,10 @@ public class DeliveryService {
                 .requester(user)
                 .build();
 
-        deliveryRepository.save(delivery);
+        Delivery savedDelivery = deliveryRepository.save(delivery);
         log.info("New delivery request created for orderId {}: deliveryId {}", orderId, delivery.getId());
 
-        orderService.updateOrderStatus(orderId, "WAITING_DELIVERY", user);
+        return DeliveryResponse.from(savedDelivery);
     }
 
     public Page<DeliveryResponse> getMyDeliveryInfo(User user, Pageable pageable){
