@@ -13,9 +13,18 @@ public enum DeliveryStatus {
 
     private static final EnumSet<DeliveryStatus> UPDATABLE_BY_RIDER =
             EnumSet.of(    PICKED_UP, DELIVERING   // 라이더가 픽업 완료
-                    , DELIVERED, FAILED);
+                    , DELIVERED);
 
-    public static boolean canUpdateByRider(DeliveryStatus status) {
-        return UPDATABLE_BY_RIDER.contains(status);
+    public boolean canUpdateByRider() {
+        return UPDATABLE_BY_RIDER.contains(this);
+    }
+
+    public boolean canTransitionTo(DeliveryStatus nextStatus) {
+        return switch (this) {
+            case ASSIGNED -> nextStatus == PICKED_UP;
+            case PICKED_UP -> nextStatus == DELIVERING;
+            case DELIVERING -> nextStatus == DELIVERED;
+            default -> false;
+        };
     }
 }

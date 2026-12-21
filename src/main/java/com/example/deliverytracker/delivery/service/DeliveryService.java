@@ -26,6 +26,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.security.access.AccessDeniedException;
 
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -143,15 +144,23 @@ public class DeliveryService {
     @Transactional
     public DeliveryResponse changeStatus(Long deliveryId, Rider riderUser, DeliveryStatus status) {
         Delivery delivery = deliveryRepository.findById(deliveryId)
-                .orElseThrow(() -> new EntityNotFoundException("배송을 찾을 수 없습니다."));
+                .orElseThrow(() -> new EntityNotFoundException("배달 정보를 찾을 수 없습니다."));
 
         if (!delivery.getRider().getId().equals(riderUser.getId())) {
             throw new AccessDeniedException("해당 배송은 로그인한 라이더의 것이 아닙니다.");
         }
 
-        if (!EnumSet.of(DeliveryStatus.PICKED_UP, DeliveryStatus.DELIVERING ,DeliveryStatus.DELIVERED, DeliveryStatus.FAILED)
-                .contains(status)) {
-            throw new IllegalArgumentException("해당 상태로는 변경할 수 없습니다: " + status);
+        // FAILED는 failDelivery에서만 처리
+        if (status == null || status == DeliveryStatus.FAILED) {
+            throw new IllegalArgumentException("변경할 수 없는 배달 상태입니다.");
+        }
+
+        if (!status.canUpdateByRider()) {
+            throw new IllegalArgumentException("라이더가 변경할 수 없는 상태입니다.");
+        }
+
+        if (!delivery.getStatus().canTransitionTo(status)){
+            throw new IllegalArgumentException("잘못된 배달 상태 변경입니다. " + delivery.getStatus() + " -> " + status);
         }
 
         delivery.updateStatus(status);
@@ -170,8 +179,11 @@ public class DeliveryService {
 
         if(status.equals(DeliveryStatus.DELIVERED)){
 
-            delivery.getOrder().changeStatus(Order.Status.COMPLETED);
-            delivery.getRider().changeStatus(Rider.Status.AVAILABLE);
+            Order order = delivery.getOrder();
+
+            order.changeStatus(Order.Status.COMPLETED);
+
+            updateRiderStatus(delivery.getRider());
 
             notificationService.createNotification(delivery.getOrder().getUser().getId(), NotificationType.DELIVERY_COMPLETED,"배달이 완료되었습니다. 배달번호: " + deliveryId,"/orders/" + delivery.getOrder().getId(),deliveryId,riderUser.getId());
         }
@@ -221,5 +233,22 @@ public class DeliveryService {
         }
 
         delivery.fail(request.getReason());
+    }
+
+    private void updateRiderStatus(Rider rider) {
+
+        boolean hasActiveDelivery = deliveryRepository.existsByRiderIdAndStatusIn(rider.getId(),
+                        List.of(
+                                DeliveryStatus.ASSIGNED,
+                                DeliveryStatus.PICKED_UP,
+                                DeliveryStatus.DELIVERING
+                        )
+                );
+
+        if (hasActiveDelivery) {
+            rider.changeStatus(Rider.Status.BUSY);
+        } else {
+            rider.changeStatus(Rider.Status.AVAILABLE);
+        }
     }
 }
