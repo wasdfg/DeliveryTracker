@@ -15,6 +15,7 @@ import com.example.deliverytracker.redis.RedisPublisher;
 import com.example.deliverytracker.redis.dto.DeliveryStartedEvent;
 import com.example.deliverytracker.rider.dto.RiderLocationResponse;
 import com.example.deliverytracker.rider.entity.Rider;
+import com.example.deliverytracker.rider.repository.RiderRepository;
 import com.example.deliverytracker.user.entity.User;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.extern.slf4j.Slf4j;
@@ -39,7 +40,7 @@ public class DeliveryService {
 
     private final OrderRepository orderRepository;
 
-    private final OrderService orderService;
+    private final RiderRepository riderRepository;
 
     private final RedisPublisher redisPublisher;
 
@@ -127,10 +128,18 @@ public class DeliveryService {
     @Transactional
     public DeliveryResponse assignDelivery(Long deliveryId, Rider rider){
 
-        Delivery delivery = deliveryRepository.findByDeliveryId(deliveryId)
+        // 1. Rider 락 획득
+        Rider lockedRider = riderRepository.findByIdForUpdate(rider.getId())
+                .orElseThrow(() -> new EntityNotFoundException("라이더 정보를 찾을 수 없습니다."));
+
+        if (lockedRider.getStatus() == Rider.Status.OFFLINE) {
+            throw new IllegalStateException("오프라인 상태에서는 배달을 배정받을 수 없습니다.");
+        }
+
+        Delivery delivery = deliveryRepository.findByIdForUpdate(deliveryId)
                 .orElseThrow(() -> new EntityNotFoundException("배송을 찾을 수 없습니다."));
 
-        if (delivery.getStatus() != DeliveryStatus.WAITING){
+        if (delivery.getStatus() != DeliveryStatus.WAITING || delivery.getRider() != null) {
             throw new AlreadyAssignedException("이미 다른 라이더가 접수한 주문입니다.");
         }
 
@@ -143,10 +152,15 @@ public class DeliveryService {
 
     @Transactional
     public DeliveryResponse changeStatus(Long deliveryId, Rider riderUser, DeliveryStatus status) {
-        Delivery delivery = deliveryRepository.findById(deliveryId)
+
+        Rider lockedRider = riderRepository.findByIdForUpdate(riderUser.getId())
+                .orElseThrow(() -> new EntityNotFoundException("라이더 정보를 찾을 수 없습니다."));
+
+
+        Delivery delivery = deliveryRepository.findByIdForUpdate(deliveryId)
                 .orElseThrow(() -> new EntityNotFoundException("배달 정보를 찾을 수 없습니다."));
 
-        if (!delivery.getRider().getId().equals(riderUser.getId())) {
+        if (delivery.getRider() == null || !delivery.getRider().getId().equals(lockedRider.getId())) {
             throw new AccessDeniedException("해당 배송은 로그인한 라이더의 것이 아닙니다.");
         }
 
@@ -165,21 +179,18 @@ public class DeliveryService {
 
         delivery.updateStatus(status);
 
+        Order order = delivery.getOrder();
+
         if(status.equals(DeliveryStatus.PICKED_UP)){
-            Order order = delivery.getOrder();
 
             DeliveryStartedEvent event = new DeliveryStartedEvent(order.getId(), order.getUser().getId(), riderUser.getUser().getNickname());
 
             notificationService.createNotification(delivery.getOrder().getUser().getId(), NotificationType.DELIVERY_STARTED,"라이더가 배달을 시작하였습니다. 배달번호: " + deliveryId,"/orders/" + order.getId(),deliveryId,riderUser.getId());
 
-            delivery.getRider().changeStatus(Rider.Status.BUSY);
-
             redisPublisher.publish("order-channel", event);
         }
 
         if(status.equals(DeliveryStatus.DELIVERED)){
-
-            Order order = delivery.getOrder();
 
             order.changeStatus(Order.Status.COMPLETED);
 
@@ -220,9 +231,12 @@ public class DeliveryService {
 
     @Transactional
     public void failDelivery(Long deliveryId, DeliveryFailRequest request, User user) {
-        Delivery delivery = deliveryRepository.findById(deliveryId).orElseThrow(() ->
-                        new EntityNotFoundException("배송을 찾을 수 없습니다.")
-                );
+
+        Rider lockedRider = riderRepository.findByIdForUpdate(user.getId())
+                .orElseThrow(() -> new EntityNotFoundException("라이더 정보를 찾을 수 없습니다."));
+
+        Delivery delivery = deliveryRepository.findByIdForUpdate(deliveryId)
+                .orElseThrow(() -> new EntityNotFoundException("배송을 찾을 수 없습니다."));
 
         if (delivery.getRider() == null || !delivery.getRider().getUser().getId().equals(user.getId())) {
             throw new AccessDeniedException("본인에게 배정된 배송만 실패 처리할 수 있습니다.");
@@ -233,9 +247,15 @@ public class DeliveryService {
         }
 
         delivery.fail(request.getReason());
+
+        updateRiderStatus(lockedRider);
     }
 
     private void updateRiderStatus(Rider rider) {
+
+        if (rider.getStatus() == Rider.Status.OFFLINE) {
+            return;
+        }
 
         boolean hasActiveDelivery = deliveryRepository.existsByRiderIdAndStatusIn(rider.getId(),
                         List.of(
