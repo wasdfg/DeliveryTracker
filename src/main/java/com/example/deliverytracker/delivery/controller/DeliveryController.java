@@ -8,7 +8,6 @@ import com.example.deliverytracker.delivery.service.DeliveryService;
 import com.example.deliverytracker.rider.dto.RiderLocationResponse;
 import com.example.deliverytracker.rider.entity.Rider;
 import com.example.deliverytracker.rider.repository.RiderRepository;
-import com.example.deliverytracker.rider.service.RiderService;
 import com.example.deliverytracker.user.entity.User;
 import com.example.deliverytracker.user.entity.UserDetailsImpl;
 import jakarta.persistence.EntityNotFoundException;
@@ -19,6 +18,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -28,6 +28,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Optional;
 
 
 @RequiredArgsConstructor
@@ -39,6 +41,7 @@ public class DeliveryController {
 
     private final RiderRepository riderRepository;
 
+    @PreAuthorize("hasRole('STORE_OWNER')")
     @PostMapping("/orders/{orderId}/deliveries")
     public ResponseEntity<DeliveryResponse> createDeliveryForOrder(@PathVariable Long orderId, @RequestBody DeliveryRequest request, @AuthenticationPrincipal UserDetailsImpl userDetails){
 
@@ -47,42 +50,30 @@ public class DeliveryController {
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
+    @PreAuthorize("hasRole('RIDER')")
     @GetMapping("/delivery/available")
-    public ResponseEntity<Page<DeliveryResponse>> getAvailableDeliveries(@AuthenticationPrincipal UserDetailsImpl userDetails,@PageableDefault(size = 10) Pageable pageable) {
-        if (userDetails == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        }
+    public ResponseEntity<Page<DeliveryResponse>> getAvailableDeliveries(@PageableDefault(size = 10) Pageable pageable) {
 
         Page<DeliveryResponse> response = deliveryService.getAvailableDeliveries(pageable);
 
         return ResponseEntity.ok(response);
     }
 
+    @PreAuthorize("hasRole('RIDER')")
     @GetMapping("/delivery/my")
     public ResponseEntity<Page<DeliveryResponse>> getMyAssignedDeliveries(@AuthenticationPrincipal UserDetailsImpl userDetails, @PageableDefault(size = 10) Pageable pageable) {
-        if (userDetails == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        }
 
-        if(userDetails.getUser().getRole() != User.Role.RIDER){
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED).build();
-        }
-
-        Rider rider = riderRepository.findByRiderId(userDetails.getUser().getId());
+        Rider rider = riderRepository.findById(userDetails.getUser().getId())
+                .orElseThrow(() -> new EntityNotFoundException("라이더를 찾을 수 없습니다."));;
 
         Page<DeliveryResponse> response = deliveryService.getMyAssignedDeliveries(rider, pageable);
 
         return ResponseEntity.ok(response);
     }
 
-    @GetMapping("/delivery/my")
+    @PreAuthorize("hasRole('STORE_OWNER')")
+    @GetMapping("/delivery/requested")
     public ResponseEntity<Page<DeliveryResponse>> getMyDeliveryInfo(@AuthenticationPrincipal UserDetailsImpl userDetails, @PageableDefault(size = 10) Pageable pageable) {
-        if (userDetails == null) {
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED)
-                    .build();
-        }
 
         Page<DeliveryResponse> deliveries = deliveryService.getMyDeliveryInfo(userDetails.getUser(),pageable);
         
@@ -91,22 +82,15 @@ public class DeliveryController {
 
     @GetMapping("/delivery/{id}")
     public ResponseEntity<DeliveryResponse> getDeliveryDetailInfo(@PathVariable Long id, @AuthenticationPrincipal UserDetailsImpl userDetails) {
-        if (userDetails == null) {
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED)
-                    .build();
-        }
 
         DeliveryResponse deliveryDetail = deliveryService.getDeliveryDetail(id,userDetails.getUser());
 
         return ResponseEntity.ok(deliveryDetail);
     }
 
+    @PreAuthorize("hasRole('RIDER')")
     @PatchMapping("/delivery/{id}/assign")
-    public ResponseEntity<DeliveryResponse> assginDelivery(@PathVariable Long id, @AuthenticationPrincipal UserDetailsImpl userDetails){
-        if(!userDetails.getUser().getRole().equals(User.Role.RIDER)){
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(null);
-        }
+    public ResponseEntity<DeliveryResponse> assignDelivery(@PathVariable Long id, @AuthenticationPrincipal UserDetailsImpl userDetails){
 
         User riderUser = userDetails.getUser();
 
@@ -114,14 +98,13 @@ public class DeliveryController {
                 .orElseThrow(() -> new EntityNotFoundException("라이더를 찾을 수 없습니다."));
 
         DeliveryResponse response = deliveryService.assignDelivery(id, rider);
+
         return ResponseEntity.ok(response);
     }
 
+    @PreAuthorize("hasRole('RIDER')")
     @PatchMapping("/delivery/{id}/status")
     public ResponseEntity<DeliveryResponse> changeStatus(@PathVariable Long id, @RequestParam  DeliveryStatus status, @AuthenticationPrincipal UserDetailsImpl userDetails){
-        if(!userDetails.getUser().getRole().equals(User.Role.RIDER)){
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
-        }
 
         Rider rider = riderRepository.findById(userDetails.getUser().getId())
                 .orElseThrow(() -> new EntityNotFoundException("라이더를 찾을 수 없습니다."));
@@ -131,6 +114,7 @@ public class DeliveryController {
         return ResponseEntity.ok(response);
     }
 
+    @PreAuthorize("hasRole('RIDER')")
     @GetMapping("/delivery/{id}/location")
     public ResponseEntity<RiderLocationResponse> getRiderLocation(@PathVariable Long id, @AuthenticationPrincipal UserDetailsImpl userDetails){
 
@@ -139,7 +123,7 @@ public class DeliveryController {
         return ResponseEntity.ok(response);
     }
 
-
+    @PreAuthorize("hasRole('RIDER')")
     @PatchMapping("/deliveries/{deliveryId}/fail")
     public ResponseEntity<Void> failDelivery(@PathVariable Long deliveryId, @Valid @RequestBody DeliveryFailRequest request, @AuthenticationPrincipal UserDetailsImpl userDetails) {
 

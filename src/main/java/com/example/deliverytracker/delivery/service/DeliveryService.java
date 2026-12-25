@@ -114,13 +114,21 @@ public class DeliveryService {
 
     public DeliveryResponse getDeliveryDetail(Long id, User user){
 
-        Optional<Delivery> optionalDelivery = deliveryRepository.findById(id);
+        Delivery delivery = deliveryRepository.findById(id)
+                .orElseThrow(() -> new EntityNotFoundException("해당 배송 정보를 찾을 수 없습니다."));
 
-        if (optionalDelivery.isEmpty()) {
-            throw new EntityNotFoundException("해당 배송 정보를 찾을 수 없습니다.");
+        boolean isAdmin = user.getRole() == User.Role.ADMIN;
+
+        boolean isOrderOwner = delivery.getOrder().getUser().getId().equals(user.getId());
+
+        boolean isRequester = delivery.getRequester().getId().equals(user.getId());
+
+        boolean isAssignedRider = delivery.getRider() != null && delivery.getRider().getId().equals(user.getId());
+
+        if (!isAdmin && !isOrderOwner && !isRequester && !isAssignedRider) {
+            throw new AccessDeniedException("배송 정보를 조회할 권한이 없습니다.");
         }
 
-        Delivery delivery = optionalDelivery.get();
 
         return DeliveryResponse.from(delivery);
     }
