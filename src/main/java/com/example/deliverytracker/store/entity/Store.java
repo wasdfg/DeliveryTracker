@@ -25,7 +25,9 @@ import org.hibernate.annotations.BatchSize;
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -160,14 +162,50 @@ public class Store extends BaseEntity {
     }
 
     private boolean isWithinBusinessHours() {
+
+        LocalDateTime now = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
+
         DayOfWeek today = LocalDate.now().getDayOfWeek();
-        LocalTime now = LocalTime.now();
+
+        DayOfWeek yesterday = today.minus(1);
+
+        LocalTime currentTime = now.toLocalTime();
+
+        boolean todayOpen = operationTimes.stream()
+                .filter(ot -> ot.getDayOfWeek() == today)
+                .filter(ot -> !ot.isDayOff())
+                .anyMatch(ot -> {
+                    LocalTime openTime = ot.getOpenTime();
+                    LocalTime closeTime = ot.getCloseTime();
+
+                    if (openTime == null || closeTime == null) {
+                        return false;
+                    }
+
+                    if (openTime.isBefore(closeTime)) {
+                        return !currentTime.isBefore(openTime) && currentTime.isBefore(closeTime);
+                    }
+
+                    return !currentTime.isBefore(openTime);
+                });
+
+        if (todayOpen) {
+            return true;
+        }
 
         return operationTimes.stream()
-                .filter(ot -> ot.getDayOfWeek() == today)
-                .findFirst()
-                .map(ot -> !ot.isDayOff() && !now.isBefore(ot.getOpenTime()) && !now.isAfter(ot.getCloseTime()))
-                .orElse(false);
+                .filter(ot -> ot.getDayOfWeek() == yesterday)
+                .filter(ot -> !ot.isDayOff())
+                .anyMatch(ot -> {
+                    LocalTime openTime = ot.getOpenTime();
+                    LocalTime closeTime = ot.getCloseTime();
+
+                    if (openTime == null || closeTime == null) {
+                        return false;
+                    }
+
+                    return openTime.isAfter(closeTime) && currentTime.isBefore(closeTime);
+                });
     }
 
     public void addRating(int rating) {

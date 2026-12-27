@@ -26,7 +26,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.time.DayOfWeek;
 import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
+import java.util.HashSet;
+import java.util.Set;
 
 
 @Slf4j
@@ -145,19 +149,41 @@ public class StoreService {
 
         store.changeInfo(request, newImageUrl);
 
-        if (request.getOperationTimes() != null && !request.getOperationTimes().isEmpty()) {
-
+        if (request.getOperationTimes() != null) {
             store.getOperationTimes().clear();
 
-            for (StoreRequest.OperationTimeRequest timeReq : request.getOperationTimes()) {
-                OperationTime newTime = OperationTime.builder()
-                        .dayOfWeek(timeReq.getDayOfWeek())
-                        .openTime(LocalTime.parse(timeReq.getOpenTime()))
-                        .closeTime(LocalTime.parse(timeReq.getCloseTime()))
-                        .isDayOff(timeReq.isDayOff())
-                        .store(store)
-                        .build();
-                store.getOperationTimes().add(newTime);
+            Set<DayOfWeek> days = new HashSet<>();
+
+            for (StoreRequest.OperationTimeRequest timeRequest : request.getOperationTimes()) {
+                if (!days.add(timeRequest.getDayOfWeek())) {
+                    throw new IllegalArgumentException("같은 요일의 영업 시간은 중복 등록할 수 없습니다.");
+                }
+
+                LocalTime openTime = null;
+                LocalTime closeTime = null;
+
+                if (!timeRequest.isDayOff()) {
+                    if (timeRequest.getOpenTime() == null || timeRequest.getOpenTime().isBlank() || timeRequest.getCloseTime() == null || timeRequest.getCloseTime().isBlank()) {
+                        throw new IllegalArgumentException("영업일은 시작 시간과 종료 시간을 입력해야 합니다.");
+                    }
+
+                    try {
+                        openTime = LocalTime.parse(timeRequest.getOpenTime());
+                        closeTime = LocalTime.parse(timeRequest.getCloseTime());
+                    } catch (DateTimeParseException e) {
+                        throw new IllegalArgumentException("올바른 영업 시간을 입력해주세요.");
+                    }
+                }
+
+                store.getOperationTimes().add(
+                        OperationTime.builder()
+                                .dayOfWeek(timeRequest.getDayOfWeek())
+                                .openTime(openTime)
+                                .closeTime(closeTime)
+                                .isDayOff(timeRequest.isDayOff())
+                                .store(store)
+                                .build()
+                );
             }
         }
 
