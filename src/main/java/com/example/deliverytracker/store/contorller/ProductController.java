@@ -62,8 +62,10 @@ public class ProductController {
     }
 
     @PatchMapping("/{productId}/toggle-availability")
-    public ResponseEntity<Boolean> toggleProductAvailability(@PathVariable Long productId) {
-        boolean newState = productService.toggleProductStatus(productId);
+    public ResponseEntity<Boolean> toggleProductAvailability(@PathVariable Long productId, @AuthenticationPrincipal UserDetailsImpl userDetails) {
+
+        boolean newState = productService.toggleProductStatus(productId, userDetails.getUser());
+
         return ResponseEntity.ok(newState);
     }
 }

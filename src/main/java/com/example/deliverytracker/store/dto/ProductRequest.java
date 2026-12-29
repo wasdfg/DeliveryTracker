@@ -24,7 +24,7 @@ public class ProductRequest {
     private String category;
 
     @Min(value = 0, message = "재고는 0 이상이어야 합니다.")
-    private int stock;
+    private Integer stock;
 
     private List<OptionGroupRequest> optionGroups;
 

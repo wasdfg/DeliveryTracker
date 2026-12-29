@@ -52,7 +52,7 @@ public class Product extends BaseEntity {
     @Enumerated(EnumType.STRING)
     private ProductCategory category;
 
-    @Column(nullable = true)
+    @Column(nullable = false)
     private Integer stock;
 
     private String imageUrl;
@@ -61,13 +61,13 @@ public class Product extends BaseEntity {
     private boolean isAvailable = true;
 
     @Column(nullable = false)
-    private boolean isDelete = true;
+    private boolean isDelete = false;
 
     @OneToMany(mappedBy = "product", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<OptionGroup> optionGroups = new ArrayList<>();
 
     @Builder
-    public Product(String name, BigDecimal price, String description, ProductCategory category, int stock, String imageUrl, boolean isAvailable,Store store) {
+    public Product(String name, BigDecimal price, String description, ProductCategory category, Integer stock, String imageUrl, boolean isAvailable,Store store) {
         this.name = name;
         this.price = price;
         this.description = description;

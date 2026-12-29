@@ -18,7 +18,7 @@ public class ProductResponse {
     private BigDecimal price;
     private ProductCategory category;
     private String description;
-    private int stock;
+    private Integer stock;
     private String imageUrl;
 
     private List<OptionGroupResponse> optionGroups;

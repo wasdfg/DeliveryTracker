@@ -93,17 +93,23 @@ public class ProductService {
     }
 
     public Page<ProductResponse> getProductList(Long storeId, Pageable pageable){
-        Page<Product> productList = this.productRepository.findListByStoreId(storeId,pageable);
+
+        Page<Product> productList = this.productRepository.findVisiblePageByStoreId(storeId,pageable);
 
         return productList.map(ProductResponse::from);
     }
 
     @Transactional
     public void changeProductInfo(Long productId, ProductUpdateRequest productRequest, User user,MultipartFile imageFile){
+
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new EntityNotFoundException("물품 정보가 없습니다."));
+
+        if (product.isDelete()) {
+            throw new IllegalStateException("삭제된 상품은 수정할 수 없습니다.");
+        }
         
-        if(!product.getStore().getOwner().equals(user)){
+        if(!product.getStore().getOwner().getId().equals(user.getId())){
             throw new AccessDeniedException("상품은 점장만 등록 할 수 있습니다.");
         }
 
@@ -135,11 +141,16 @@ public class ProductService {
 
     @Transactional
     public void deleteProduct(Long productId, User user){
+
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new EntityNotFoundException("물품 정보가 없습니다."));
 
-        if(!product.getStore().getOwner().equals(user)){
+        if (!product.getStore().getOwner().getId().equals(user.getId())) {
             throw new AccessDeniedException("상품은 점장만 삭제 할 수 있습니다.");
+        }
+
+        if (product.isDelete()) {
+            throw new IllegalStateException("이미 삭제된 상품입니다.");
         }
 
         imageService.delete(product.getImageUrl());
@@ -148,21 +159,45 @@ public class ProductService {
     }
 
     @Transactional(readOnly = true)
-    public void validateProductAvailability(Long productId) {
-        Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new EntityNotFoundException("상품을 찾을 수 없습니다."));
+    public void validateProductAvailability(Product product, Integer quantity) {
+
+        if (quantity == null || quantity <= 0) {
+            throw new IllegalArgumentException("상품 수량은 1개 이상이어야 합니다.");
+        }
+
+        if (product.isDelete()) {
+            throw new IllegalStateException("삭제된 상품입니다.");
+        }
 
         if (!product.isAvailable()) {
             throw new IllegalStateException(product.getName() + " 상품은 현재 품절 상태입니다.");
         }
+
+        Integer stock = product.getStock();
+
+        if (stock != null && stock < quantity) {
+            throw new IllegalStateException(
+                    product.getName() + " 상품의 재고가 부족합니다."
+            );
+        }
     }
 
     @Transactional
-    public boolean toggleProductStatus(Long productId) {
+    public boolean toggleProductStatus(Long productId, User user) {
+
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new EntityNotFoundException("상품을 찾을 수 없습니다."));
 
+        if (!product.getStore().getOwner().getId().equals(user.getId())) {
+            throw new AccessDeniedException("상품 판매 상태를 변경할 권한이 없습니다.");
+        }
+
+        if (product.isDelete()) {
+            throw new IllegalStateException("삭제된 상품은 판매 상태를 변경할 수 없습니다.");
+        }
+
         product.toggleAvailability();
+
         return product.isAvailable();
     }
 }

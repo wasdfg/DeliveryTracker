@@ -14,10 +14,10 @@ public class ProductDetailResponse {
 
     private ProductCategory category;
 
-    private int stock;
+    private Integer stock;
 
 
-    public ProductDetailResponse(String name, int price, String description,ProductCategory category, int stock) {
+    public ProductDetailResponse(String name, int price, String description,ProductCategory category, Integer stock) {
         this.name = name;
         this.price = price;
         this.description = description;
