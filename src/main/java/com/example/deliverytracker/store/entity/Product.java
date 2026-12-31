@@ -113,5 +113,35 @@ public class Product extends BaseEntity {
     public void restore() {
         this.isDelete = false;
     }
+
+    public void reserveStock(int quantity) {
+
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("재고 차감 수량은 1개 이상이어야 합니다.");
+        }
+
+        if (stock == null) {
+            return;
+        }
+
+        if (stock < quantity) {
+            throw new IllegalStateException(name + " 상품의 재고가 부족합니다.");
+        }
+
+        this.stock -= quantity;
+    }
+
+    public void restoreStock(int quantity) {
+
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("재고 복구 수량은 1개 이상이어야 합니다.");
+        }
+
+        if (stock == null) {
+            return;
+        }
+
+        this.stock = Math.addExact(stock, quantity);
+    }
 }
 

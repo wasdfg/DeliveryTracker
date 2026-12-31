@@ -2,12 +2,15 @@ package com.example.deliverytracker.order.service;
 
 import com.example.deliverytracker.coupon.service.CouponService;
 import com.example.deliverytracker.order.entity.Order;
+import com.example.deliverytracker.order.entity.OrderItem;
 import com.example.deliverytracker.order.repository.OrderRepository;
 import com.example.deliverytracker.payment.dto.PaymentRefundResult;
 import com.example.deliverytracker.payment.entity.Payment;
 import com.example.deliverytracker.payment.repository.PaymentRepository;
 import com.example.deliverytracker.payment.service.PaymentService;
 import com.example.deliverytracker.payment.service.PaymentTransactionService;
+import com.example.deliverytracker.store.entity.Product;
+import com.example.deliverytracker.store.repository.ProductRepository;
 import com.example.deliverytracker.user.entity.User;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +21,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 @Service
@@ -37,6 +43,8 @@ public class OrderCancellationService {
     private final CouponService couponService;
 
     private final PlatformTransactionManager transactionManager;
+
+    private final ProductRepository productRepository;
 
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -164,5 +172,48 @@ public class OrderCancellationService {
 
     // 취소 사전 처리 결과
     private record CancellationPreparation(Long paymentId, boolean refundRequired, Order completedOrder) {
+    }
+
+    private void restoreReservedStock(Order order) {
+
+        Map<Long, Integer> restoreQuantities = new HashMap<>();
+
+        for (OrderItem orderItem : order.getOrderItems()) {
+
+            Product product = orderItem.getProduct();
+
+            if (product == null) {
+                throw new IllegalStateException("주문 상품의 상품 정보를 찾을 수 없습니다.");
+            }
+
+            try {
+                restoreQuantities.merge(product.getId(), orderItem.getQuantity(), Math::addExact);
+            } catch (ArithmeticException e) {
+                throw new IllegalStateException("재고 복구 수량이 올바르지 않습니다.", e);
+            }
+        }
+
+        if (restoreQuantities.isEmpty()) {
+            return;
+        }
+
+        List<Product> lockedProducts = productRepository.findAllByIdInForStockRestore(restoreQuantities.keySet());
+
+        Map<Long, Product> productsById = new HashMap<>();
+
+        for (Product product : lockedProducts) {
+            productsById.put(product.getId(), product);
+        }
+
+        if (productsById.size() != restoreQuantities.size()) {
+            throw new EntityNotFoundException("재고를 복구할 상품 정보를 찾을 수 없습니다.");
+        }
+
+        for (Map.Entry<Long, Integer> entry : restoreQuantities.entrySet()) {
+
+            Product product = productsById.get(entry.getKey());
+
+            product.restoreStock(entry.getValue());
+        }
     }
 }

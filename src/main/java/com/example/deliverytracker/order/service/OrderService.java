@@ -42,8 +42,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -97,14 +99,20 @@ public class OrderService {
 
         BigDecimal discountAmount = BigDecimal.valueOf(0);
 
-
+        Map<Long, Integer> requestedQuantities = new HashMap<>();
 
         for (OrderCreateRequest.Item item : request.getItems()) {
 
-            productService.validateProductAvailability(item.getProductId());
+            if (item.getQuantity() == null || item.getQuantity() <= 0) {
+                throw new IllegalArgumentException("상품 수량은 1개 이상이어야 합니다.");
+            }
+
+            requestedQuantities.merge(item.getProductId(), item.getQuantity(), Integer::sum);
 
             Product product = productRepository.findByIdAndStoreId(item.getProductId(), store.getId())
                     .orElseThrow(() -> new EntityNotFoundException("상품 정보를 찾을 수 없습니다."));
+
+            productService.validateProductAvailability(product, requestedQuantities.get(product.getId()));
 
             BigDecimal itemTotal = product.getPrice().multiply(BigDecimal.valueOf(item.getQuantity()));
 
@@ -411,23 +419,62 @@ public class OrderService {
             throw new IllegalArgumentException("주문 상품이 존재하지 않습니다.");
         }
 
+        Map<Long, Integer> requestedQuantities = new HashMap<>();
+
+        for (OrderCreateRequest.Item item : request.getItems()) {
+
+            requestedQuantities.merge(item.getProductId(), item.getQuantity(), Integer::sum);
+
+            if (item.getQuantity() == null || item.getQuantity() <= 0) {
+                throw new IllegalArgumentException("상품 수량은 1개 이상이어야 합니다.");
+            }
+
+            try {
+                requestedQuantities.merge(item.getProductId(), item.getQuantity(), Math::addExact);
+            } catch (ArithmeticException e) {
+                throw new IllegalArgumentException("상품 주문 수량이 너무 많습니다.", e);
+            }
+        }
+
+        List<Product> lockedProducts = productRepository.findProductsForUpdate(requestedQuantities.keySet(), store.getId());
+
+        Map<Long, Product> productsById = new HashMap<>();
+
+        for (Product product : lockedProducts) {
+            productsById.put(product.getId(), product);
+        }
+
+        if (productsById.size() != requestedQuantities.size()) {
+            throw new EntityNotFoundException("일부 상품 정보를 찾을 수 없거나 해당 가게의 상품이 아닙니다.");
+        }
+
+        for (Map.Entry<Long, Integer> entry : requestedQuantities.entrySet()) {
+
+            Product product = productsById.get(entry.getKey());
+
+            Integer quantity = entry.getValue();
+
+            productService.validateProductAvailability(product, quantity);
+        }
+
+        for (Map.Entry<Long, Integer> entry : requestedQuantities.entrySet()) {
+
+            Product product = productsById.get(entry.getKey());
+
+            Integer quantity = entry.getValue();
+
+            product.reserveStock(quantity);
+        }
+
         List<OrderItem> orderItems = new ArrayList<>();
 
         BigDecimal totalPrice = BigDecimal.ZERO;
 
         BigDecimal discountAmount = BigDecimal.ZERO;
 
-
         for (OrderCreateRequest.Item item : request.getItems()) {
 
-            if (item.getQuantity() == null || item.getQuantity() <= 0) {
-                throw new IllegalArgumentException("상품 수량은 1개 이상이어야 합니다.");
-            }
-
-            productService.validateProductAvailability(item.getProductId());
-
-            Product product = productRepository.findByIdAndStoreId(item.getProductId(), store.getId())
-                    .orElseThrow(() -> new EntityNotFoundException("상품 정보를 찾을 수 없습니다."));
+            Product product = productsById.get(item.getProductId());
 
             OrderItem orderItem = OrderItem.builder()
                     .product(product)
@@ -439,11 +486,9 @@ public class OrderService {
 
             BigDecimal itemOptionsTotalPrice = BigDecimal.ZERO;
 
-            if (item.getOptionIds() != null
-                    && !item.getOptionIds().isEmpty()) {
+            if (item.getOptionIds() != null && !item.getOptionIds().isEmpty()) {
 
-                List<Option> selectedOptions =
-                        optionRepository.findAllByIdIn(item.getOptionIds());
+                List<Option> selectedOptions = optionRepository.findAllByIdIn(item.getOptionIds());
 
                 Set<Long> requestedOptionIds = new HashSet<>(item.getOptionIds());
 
