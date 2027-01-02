@@ -104,6 +104,9 @@ public class Order extends BaseEntity {
 
     private LocalDateTime cancellationRequestedAt;
 
+    @Column(nullable = false)
+    private boolean stockReserved = false;
+
     public enum Status {
         PENDING,            // 신규 주문
         ACCEPTED,     // 주문 접수됨
@@ -192,5 +195,15 @@ public class Order extends BaseEntity {
         this.cancellationReason = null;
         this.cancellationActor = null;
         this.cancellationRequestedAt = null;
+    }
+
+    // 재고 예약 완료 표시
+    public void markStockReserved() {
+        this.stockReserved = true;
+    }
+
+    // 재고 예약 해제 표시
+    public void releaseStockReservation() {
+        this.stockReserved = false;
     }
 }

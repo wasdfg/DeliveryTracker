@@ -484,13 +484,6 @@ public class PaymentTransactionService {
             payment.refund();
         }
 
-        if (order.getUserCoupon() != null && !order.getUserCoupon().isUsed()) {
-
-            couponService.releaseCouponReservation(order.getUser().getId(), order.getUserCoupon().getId(), order.getId());
-        }
-
-        orderService.cancelOrderAfterPaymentFromRecovery(order.getId());
-
         return payment;
     }
 

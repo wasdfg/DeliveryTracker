@@ -4,6 +4,7 @@ import com.example.deliverytracker.coupon.service.CouponService;
 import com.example.deliverytracker.order.entity.Order;
 import com.example.deliverytracker.order.entity.OrderItem;
 import com.example.deliverytracker.order.repository.OrderRepository;
+import com.example.deliverytracker.payment.dto.PaymentRefundLookupResult;
 import com.example.deliverytracker.payment.dto.PaymentRefundResult;
 import com.example.deliverytracker.payment.entity.Payment;
 import com.example.deliverytracker.payment.repository.PaymentRepository;
@@ -176,6 +177,10 @@ public class OrderCancellationService {
 
     private void restoreReservedStock(Order order) {
 
+        if (!order.isStockReserved()) {
+            return;
+        }
+
         Map<Long, Integer> restoreQuantities = new HashMap<>();
 
         for (OrderItem orderItem : order.getOrderItems()) {
@@ -215,5 +220,31 @@ public class OrderCancellationService {
 
             product.restoreStock(entry.getValue());
         }
+
+        order.releaseStockReservation();
+    }
+
+    // 자동 환불 복구 후 주문 취소 및 재고 복구
+    @Transactional
+    public void completeCancellationFromRecovery(Long paymentId, Long orderId, PaymentRefundLookupResult result) {
+
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new EntityNotFoundException("주문 정보를 찾을 수 없습니다."));
+
+        if (order.getStatus() != Order.Status.CANCELED && order.getStatus() != Order.Status.PENDING && order.getStatus() != Order.Status.ACCEPTED) {
+
+            throw new IllegalStateException("현재 주문 상태에서는 환불 복구를 진행할 수 없습니다.");
+        }
+
+        paymentTransactionService.completeRefundFromRecovery(paymentId, orderId, result);
+
+        if (order.getStatus() != Order.Status.CANCELED) {
+
+            releaseCouponReservation(order);
+
+            orderService.cancelOrderAfterPaymentFromRecovery(orderId);
+        }
+
+        restoreReservedStock(order);
     }
 }

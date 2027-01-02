@@ -1,5 +1,6 @@
 package com.example.deliverytracker.payment.service;
 
+import com.example.deliverytracker.order.service.OrderCancellationService;
 import com.example.deliverytracker.payment.dto.PaymentApprovalLookupResult;
 import com.example.deliverytracker.payment.dto.PaymentRefundLookupResult;
 import com.example.deliverytracker.payment.entity.Payment;
@@ -22,8 +23,12 @@ import java.util.List;
 public class PaymentRecoveryService {
 
     private final PaymentRepository paymentRepository;
+
     private final PaymentGateway paymentGateway;
+
     private final PaymentTransactionService paymentTransactionService;
+
+    private final OrderCancellationService orderCancellationService;
 
     @Value("${deliverytracker.payment.recovery.delay-seconds:60}")
     private long recoveryDelaySeconds;
@@ -194,7 +199,7 @@ public class PaymentRecoveryService {
 
             case REFUNDED -> {
 
-                paymentTransactionService.completeRefundFromRecovery(payment.getId(), orderId, result);
+                orderCancellationService.completeCancellationFromRecovery(payment.getId(), orderId, result);
 
                 log.info("결제 환불 복구 완료. paymentId={}", payment.getId());
 

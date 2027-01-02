@@ -571,6 +571,8 @@ public class OrderService {
                 .status(Order.Status.PENDING)
                 .build();
 
+        order.markStockReserved();
+
         for (OrderItem orderItem : orderItems) {
             orderItem.assignOrder(order);
             order.getOrderItems().add(orderItem);
